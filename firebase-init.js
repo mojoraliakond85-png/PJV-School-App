@@ -1,6 +1,5 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
-import { getFirestore } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
-
+import { getFirestore, doc, setDoc } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
 const firebaseConfig = {
   apiKey: "AIzaSyBLL6ExKIVx_3aEzsvzhag6WQpGBuTuEoM",
   authDomain: "pjv-school-app.firebaseapp.com",
@@ -13,3 +12,6 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 window.pjvDb = getFirestore(app);
+window.pjvSyncDoc = async (docId, payload) => {
+  await setDoc(doc(window.pjvDb, "pjv_school_sync", docId), payload, { merge: true });
+};
