@@ -2,7 +2,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebas
 import { getFirestore } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
 
 const firebaseConfig = {
-  apiKey: "আপনার_pjv-firebase-config.txt_এর_apiKey",
+  apiKey: "AIzaSyBLL6ExKIVx_3aEzsvzhag6WQpGBuTuEoM",
   authDomain: "pjv-school-app.firebaseapp.com",
   projectId: "pjv-school-app",
   storageBucket: "pjv-school-app.firebasestorage.app",
