@@ -1,36 +1,35 @@
-import { doc, setDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.5.1/firebase-firestore.js";
-
-function waitForDb() {
+function waitForSyncHelper() {
   return new Promise((resolve) => {
-    if (window.pjvDb) return resolve(window.pjvDb);
+    if (typeof window.pjvSyncDoc === "function") return resolve(window.pjvSyncDoc);
     const t = setInterval(() => {
-      if (window.pjvDb) {
+      if (typeof window.pjvSyncDoc === "function") {
         clearInterval(t);
-        resolve(window.pjvDb);
+        resolve(window.pjvSyncDoc);
       }
     }, 200);
   });
 }
 
-async function syncKeyToFirestore(key, rawValue) {
-  if (!key || rawValue == null) return;
-  if (key.includes("sw_version") || key.startsWith("firebase:")) return;
+const WATCHED_KEYS = new Set([
+  "pragya_jatiya_vidyalaya_state_v2",
+  "pragya_state_saved_ts_v2",
+  "pragya_active_role",
+]);
 
-  const db = await waitForDb();
+async function syncKeyToFirestore(key, rawValue) {
+  if (!WATCHED_KEYS.has(key) || rawValue == null) return;
+
+  const syncDoc = await waitForSyncHelper();
   let parsed = rawValue;
   try {
     parsed = JSON.parse(rawValue);
   } catch (_) {}
 
-  await setDoc(
-    doc(db, "pjv_school_sync", encodeURIComponent(key)),
-    {
-      key,
-      data: parsed,
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  await syncDoc(encodeURIComponent(key), {
+    key,
+    data: parsed,
+    updatedAt: new Date().toISOString(),
+  });
 }
 
 const originalSetItem = localStorage.setItem.bind(localStorage);
