@@ -5,7 +5,22 @@ const WATCHED_KEYS = [
 ];
 
 const MAX_DOC_BYTES = 850000; // Firestore 1,048,576 bytes সীমার নিচে নিরাপদ বাফার
+const SYNC_COOLDOWN_MS = 30000; // ডেটা না বদলালে ৩০ সেকেন্ডে পুনরায় পুশ নয়
+
 let syncTimer = null;
+let isSyncing = false;
+let lastSyncHash = "";
+let lastSyncAt = 0;
+let initialLoadDone = false;
+
+function simpleHash(str) {
+  let hash = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
 
 function chunkArrayByBytes(items, maxBytes) {
   const chunks = [];
@@ -27,7 +42,7 @@ function chunkArrayByBytes(items, maxBytes) {
   return chunks;
 }
 
-async function writeChunkedArray(prefix, arr, ts, role) {
+async function writeChunkedArray(prefix, arr, ts, role, stamp) {
   if (!Array.isArray(arr)) return;
   const chunks = chunkArrayByBytes(arr, MAX_DOC_BYTES);
   await window.pjvSyncDoc(`${prefix}_meta`, {
@@ -35,7 +50,7 @@ async function writeChunkedArray(prefix, arr, ts, role) {
     chunkCount: chunks.length,
     savedTs: ts,
     activeRole: role,
-    updatedAt: Date.now()
+    updatedAt: stamp
   });
 
   for (let i = 0; i < chunks.length; i++) {
@@ -44,12 +59,13 @@ async function writeChunkedArray(prefix, arr, ts, role) {
       totalParts: chunks.length,
       items: chunks[i],
       savedTs: ts,
-      updatedAt: Date.now()
+      updatedAt: stamp
     });
   }
 }
 
-async function pushStateToFirestore(reason = "change") {
+async function pushStateToFirestore(reason = "change", force = false) {
+  if (isSyncing) return;
   if (typeof window.pjvSyncDoc !== "function") {
     console.warn("[PJV Sync] pjvSyncDoc ready নয়:", reason);
     return;
@@ -69,46 +85,69 @@ async function pushStateToFirestore(reason = "change") {
   }
 
   const { teachers, students, ...coreState } = stateObj;
+  const payloadSignature = JSON.stringify({
+    coreState,
+    teachers: Array.isArray(teachers) ? teachers : [],
+    students: Array.isArray(students) ? students : []
+  });
+  const nextHash = simpleHash(payloadSignature);
+  const now = Date.now();
 
+  if (!force && nextHash === lastSyncHash && now - lastSyncAt < SYNC_COOLDOWN_MS) {
+    return;
+  }
+
+  isSyncing = true;
   try {
-    // ১. বাকি সব ডেটা state_v2-এ (সাইজ বড় হলে আলাদা ফিল্ড ছাটাই/হ্যান্ডেল করা সহজ)
     await window.pjvSyncDoc("state_v2", {
       state: coreState,
       savedTs: ts,
       activeRole: role,
       reason,
-      updatedAt: Date.now()
+      contentHash: nextHash,
+      updatedAt: now
     });
 
-    // ২. teachers ও students আলাদা ভাগে সিঙ্ক
-    await writeChunkedArray("state_teachers", teachers, ts, role);
-    await writeChunkedArray("state_students", students, ts, role);
+    await writeChunkedArray("state_teachers", teachers, ts, role, now);
+    await writeChunkedArray("state_students", students, ts, role, now);
 
+    lastSyncHash = nextHash;
+    lastSyncAt = Date.now();
     console.log("[PJV Sync] Split sync সম্পন্ন:", reason, ts);
   } catch (err) {
     console.error("[PJV Sync] Split sync ব্যর্থ:", err);
+  } finally {
+    isSyncing = false;
   }
 }
 
+window.pushStateToFirestore = pushStateToFirestore;
+
 function scheduleSync(reason) {
+  if (isSyncing) return;
   clearTimeout(syncTimer);
-  syncTimer = setTimeout(() => pushStateToFirestore(reason), 500);
+  syncTimer = setTimeout(() => {
+    pushStateToFirestore(reason, false);
+  }, 1500);
 }
 
 const originalSetItem = localStorage.setItem.bind(localStorage);
 localStorage.setItem = function (key, value) {
+  const prev = localStorage.getItem(key);
   originalSetItem(key, value);
-  if (WATCHED_KEYS.includes(key)) {
+  if (WATCHED_KEYS.includes(key) && prev !== value) {
     scheduleSync("setItem:" + key);
   }
 };
 
 window.addEventListener("storage", (e) => {
-  if (e.key && WATCHED_KEYS.includes(e.key)) {
+  if (e.key && WATCHED_KEYS.includes(e.key) && e.oldValue !== e.newValue) {
     scheduleSync("storage:" + e.key);
   }
 });
 
 window.addEventListener("load", () => {
-  setTimeout(() => pushStateToFirestore("initial_load"), 1200);
+  if (initialLoadDone) return;
+  initialLoadDone = true;
+  setTimeout(() => pushStateToFirestore("initial_load", false), 2000);
 });
