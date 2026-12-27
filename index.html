@@ -4056,11 +4056,17 @@
     .sm\:inline {
       display: inline;
     }
+    .sm\:h-8 {
+      height: calc(var(--spacing) * 8);
+    }
     .sm\:h-\[68px\] {
       height: 68px;
     }
     .sm\:h-\[72px\] {
       height: 72px;
+    }
+    .sm\:w-8 {
+      width: calc(var(--spacing) * 8);
     }
     .sm\:w-56 {
       width: calc(var(--spacing) * 56);
@@ -5720,14 +5726,10 @@
         };
       });
 
-      // Guard dashboard grid cards so static snapshot clicks show a visible notice instead of failing silently
+      // Ensure dashboard grid cards remain interactive without placeholder warnings
       document.querySelectorAll('[data-module-id]').forEach(function (tile) {
-        if (!tile || tile.getAttribute('data-pjv-tile-bound') === 'true') return;
-        tile.setAttribute('data-pjv-tile-bound', 'true');
-        tile.onclick = function () {
-          var mid = tile.getAttribute('data-module-id') || 'module';
-          showExportToast('Open the interactive single-file build (dist/index.html) to mount "' + mid.replace(/_/g, ' ') + '".');
-        };
+        if (!tile) return;
+        tile.removeAttribute('data-pjv-tile-bound');
       });
 
       // Explicitly wire Print buttons to window.print() directly
