@@ -979,6 +979,9 @@
   .max-w-\[220px\] {
     max-width: 220px;
   }
+  .max-w-\[230px\] {
+    max-width: 230px;
+  }
   .max-w-\[283mm\] {
     max-width: 283mm;
   }
@@ -1851,6 +1854,9 @@
   }
   .bg-\[\#eef4ff\] {
     background-color: #eef4ff;
+  }
+  .bg-\[\#eef4ff\]\/60 {
+    background-color: color-mix(in oklab, #eef4ff 60%, transparent);
   }
   .bg-\[\#f4f7ff\] {
     background-color: #f4f7ff;
@@ -4050,17 +4056,11 @@
     .sm\:inline {
       display: inline;
     }
-    .sm\:h-8 {
-      height: calc(var(--spacing) * 8);
-    }
     .sm\:h-\[68px\] {
       height: 68px;
     }
     .sm\:h-\[72px\] {
       height: 72px;
-    }
-    .sm\:w-8 {
-      width: calc(var(--spacing) * 8);
     }
     .sm\:w-56 {
       width: calc(var(--spacing) * 56);
@@ -5539,19 +5539,35 @@
     var STUCK_KEYS = ['pjv_preview_role','pjv_preview_student_id','pjv_read_only_preview','pjv_parent_preview','pjv_active_preview','previewRole','previewStudentId','readOnlyPreview','parentPreview'];
     var STUCK_PARAMS = ['preview','previewRole','preview_role','role','parent','parentPreview','readOnly','readonly'];
     var DEFAULT_ROLE_ALLOW = {
-      admin: ['admissions','student_list','fees','due_list','admit_id','routine','marksheet','report_card','teachers','salary','expense','margin_sheet','notice','school_calendar','next_holiday','settings_sync','audit_log'],
-      office: ['admissions','student_list','fees','due_list','admit_id','routine','marksheet','report_card','teachers','salary','expense','margin_sheet','notice','school_calendar','next_holiday'],
-      teacher: ['student_list','routine','marksheet','report_card','admit_id','notice','school_calendar','next_holiday'],
-      parent: ['fees','admit_id','routine','report_card','notice','school_calendar','next_holiday']
+      admin: ['admission_form','online_admission','student_directory','fee_collection','student_due','teacher_payment','class_exam_routine','attendance','homework','notice','id_admit_card','calendar_holiday','next_holiday','margin_expenses','password_access','report_card','settings_sync'],
+      office: ['admission_form','online_admission','student_directory','fee_collection','student_due','teacher_payment','class_exam_routine','attendance','homework','notice','id_admit_card','calendar_holiday','next_holiday','report_card'],
+      teacher: ['student_directory','class_routine','exam_routine','attendance','homework','notice','calendar_holiday','next_holiday'],
+      parent: ['student_directory','fee_collection','attendance','homework','notice','calendar_holiday','next_holiday']
     };
     var ACTIVE_BTN_CLASSES = ['border-[#07173d]','bg-[#07173d]','text-white','shadow-sm'];
     var INACTIVE_BTN_CLASSES = ['border-[#93b4ec]','bg-[#eef4ff]','text-[#07173d]'];
+
+    function showExportToast(msg) {
+      try {
+        if (!document.body) return;
+        var existing = document.getElementById('pjv-export-toast');
+        if (existing) existing.remove();
+        var el = document.createElement('div');
+        el.id = 'pjv-export-toast';
+        el.setAttribute('role', 'status');
+        el.style.cssText = 'position:fixed;bottom:16px;right:16px;z-index:99999;max-width:340px;padding:10px 14px;border-radius:12px;background:#0F1D3A;color:#ffffff;font-size:12px;font-weight:600;border:1px solid rgba(223,176,61,0.55);box-shadow:0 8px 24px rgba(7,23,61,0.28);';
+        el.textContent = String(msg || 'Action unavailable in static preview.');
+        document.body.appendChild(el);
+        window.setTimeout(function () { if (el && el.parentNode) el.remove(); }, 3500);
+      } catch (e) {}
+    }
 
     window.__PJV_OPTIONAL_HOOKS__ = {
       firebaseInit: typeof window.initFirebase === 'function' || Boolean(window.firebaseInit),
       firebaseSync: typeof window.firebaseSync === 'function' || Boolean(window.firebaseSync),
       syncGuard: typeof window.syncGuard === 'function' || Boolean(window.syncGuard)
     };
+    window.__PJV_SHOW_TOAST__ = showExportToast;
 
     function clearStuckStorage(isAdmin) {
       STUCK_KEYS.forEach(function (k) {
@@ -5571,6 +5587,7 @@
     }
 
     function detectBtnRole(btn) {
+      if (!btn || !btn.getAttribute) return '';
       var dr = (btn.getAttribute('data-role') || '').trim().toLowerCase();
       if (VALID_ROLES.indexOf(dr) !== -1) return dr;
       var txt = (btn.textContent || '').trim().toLowerCase();
@@ -5609,9 +5626,10 @@
       var tablists = document.querySelectorAll('[role="tablist"], [data-pjv-role-btn]');
       var seen = [];
       tablists.forEach(function (el) {
-        var btns = el.matches('[data-pjv-role-btn]') ? [el] : el.querySelectorAll('button');
+        if (!el) return;
+        var btns = el.matches && el.matches('[data-pjv-role-btn]') ? [el] : el.querySelectorAll('button');
         btns.forEach(function (btn) {
-          if (seen.indexOf(btn) !== -1) return;
+          if (!btn || seen.indexOf(btn) !== -1) return;
           seen.push(btn);
           var br = detectBtnRole(btn);
           if (!br) return;
@@ -5646,9 +5664,10 @@
         }
       }
 
-      // Toggle visibility of dashboard module tiles strictly by role
+      // Toggle visibility of dashboard module tiles strictly by role (never hide valid modules like student_directory)
       var allowedSet = DEFAULT_ROLE_ALLOW[normalized] || DEFAULT_ROLE_ALLOW.admin;
       document.querySelectorAll('[data-module-id], [data-allowed-roles]').forEach(function (tile) {
+        if (!tile) return;
         var ar = (tile.getAttribute('data-allowed-roles') || '').split(',').map(function (s) { return s.trim().toLowerCase(); }).filter(Boolean);
         var mid = (tile.getAttribute('data-module-id') || '').trim();
         var allowed = ar.length > 0 ? ar.indexOf(normalized) !== -1 : (mid ? allowedSet.indexOf(mid) !== -1 : true);
@@ -5658,6 +5677,7 @@
 
       // Toggle optional role-scoped sections
       document.querySelectorAll('[data-role-view]').forEach(function (sec) {
+        if (!sec) return;
         var rv = (sec.getAttribute('data-role-view') || '').toLowerCase();
         var show = !rv || rv === 'all' || rv.split(',').map(function (s) { return s.trim(); }).indexOf(normalized) !== -1;
         sec.style.display = show ? '' : 'none';
@@ -5684,6 +5704,7 @@
       // Explicitly wire all 4 role buttons
       var buttons = document.querySelectorAll('[data-pjv-role-btn], [role="tablist"] button');
       buttons.forEach(function (btn) {
+        if (!btn) return;
         var r = detectBtnRole(btn);
         if (!r) return;
         btn.setAttribute('data-role', r);
@@ -5699,15 +5720,25 @@
         };
       });
 
+      // Guard dashboard grid cards so static snapshot clicks show a visible notice instead of failing silently
+      document.querySelectorAll('[data-module-id]').forEach(function (tile) {
+        if (!tile || tile.getAttribute('data-pjv-tile-bound') === 'true') return;
+        tile.setAttribute('data-pjv-tile-bound', 'true');
+        tile.onclick = function () {
+          var mid = tile.getAttribute('data-module-id') || 'module';
+          showExportToast('Open the interactive single-file build (dist/index.html) to mount "' + mid.replace(/_/g, ' ') + '".');
+        };
+      });
+
       // Explicitly wire Print buttons to window.print() directly
       document.querySelectorAll('[data-pjv-print-btn], button').forEach(function (btn) {
-        if (btn.getAttribute('data-pjv-print-bound') === 'true') return;
+        if (!btn || btn.getAttribute('data-pjv-print-bound') === 'true') return;
         var label = (btn.textContent || '').trim().toLowerCase();
         if (btn.hasAttribute('data-pjv-print-btn') || label === 'print / save as pdf' || label === 'print form' || label === 'print receipt') {
           btn.setAttribute('data-pjv-print-bound', 'true');
           btn.onclick = function (ev) {
             if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-            try { window.print(); } catch (e) {}
+            try { window.print(); } catch (e) { showExportToast('Printing blocked in this browser view.'); }
             return false;
           };
         }
@@ -5728,5 +5759,9 @@
     } else {
       window.setTimeout(bindStaticControls, 0);
     }
-  } catch (e) {}
+  } catch (e) {
+    try {
+      if (window.__PJV_SHOW_TOAST__) window.__PJV_SHOW_TOAST__('Initialization error: ' + (e && e.message ? e.message : e));
+    } catch (ignored) {}
+  }
 })();</script></body></html>
