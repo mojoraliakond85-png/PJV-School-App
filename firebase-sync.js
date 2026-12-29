@@ -9,6 +9,7 @@ const SYNC_COOLDOWN_MS = 5000;
 const STATE_KEY = "pragya_jatiya_vidyalaya_state_v2";
 const TS_KEY = "pragya_state_saved_ts_v2";
 const ROLE_KEY = "pragya_active_role";
+const TOMB_KEY = "pragya_deleted_payment_ids_v2";
 const originalGetItem = localStorage.getItem.bind(localStorage);
 const originalSetItem = localStorage.setItem.bind(localStorage);
 let syncTimer = null;
@@ -17,6 +18,7 @@ let isHydrating = false;
 let lastSyncHash = "";
 let lastSyncAt = 0;
 let initialLoadDone = false;
+let pendingSyncRetryTimer = null;
 
 function simpleHash(str) {
   let hash = 2166136261;
@@ -25,6 +27,24 @@ function simpleHash(str) {
     hash = Math.imul(hash, 16777619);
   }
   return (hash >>> 0).toString(36);
+}
+
+function readLocalTombstoneIds() {
+  try {
+    const raw = originalGetItem(TOMB_KEY);
+    const parsed = JSON.parse(raw || "[]");
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalTombstoneIds(ids) {
+  const unique = Array.from(new Set((Array.isArray(ids) ? ids : []).map(String).filter(Boolean)));
+  try {
+    originalSetItem(TOMB_KEY, JSON.stringify(unique));
+  } catch (_) {}
+  return unique;
 }
 
 function chunkArrayByBytes(items, maxBytes) {
@@ -59,12 +79,12 @@ function mergeByKey(localArr = [], remoteArr = [], keys = ["id"], excludedIds = 
   };
 
   for (const item of Array.isArray(remoteArr) ? remoteArr : []) {
-    if (excludedIds && item && item.id && excludedIds.has(String(item.id))) continue;
+    if (excludedIds && item && item.id !== undefined && excludedIds.has(String(item.id))) continue;
     const key = getKey(item);
     if (key) map.set(key, item);
   }
   for (const item of Array.isArray(localArr) ? localArr : []) {
-    if (excludedIds && item && item.id && excludedIds.has(String(item.id))) continue;
+    if (excludedIds && item && item.id !== undefined && excludedIds.has(String(item.id))) continue;
     const key = getKey(item);
     if (!key) continue;
     const prev = map.get(key);
@@ -79,13 +99,11 @@ function mergeByKey(localArr = [], remoteArr = [], keys = ["id"], excludedIds = 
 
 function mergeStates(localState = {}, remoteState = {}) {
   const deletedPaymentIds = new Set([
+    ...readLocalTombstoneIds(),
     ...(Array.isArray(localState.deletedPaymentIds) ? localState.deletedPaymentIds : []),
     ...(Array.isArray(remoteState.deletedPaymentIds) ? remoteState.deletedPaymentIds : [])
-  ].map((id) => String(id)));
+  ].map((id) => String(id)).filter(Boolean));
 
-  // localState থেকে পেমেন্ট কমে গেলে/ক্লিন হলে তা প্রিজার্ভ করার জন্য:
-  // যদি remoteState-এ এমন payment id থাকে যা localState-এ নেই এবং localState-এ payments অ্যারে স্পষ্টভাবে আছে,
-  // তবে যেগুলো deletedPaymentIds-এ আছে সেগুলো অবশ্যই বাদ যাবে।
   const mergedPayments = mergeByKey(
     localState.payments,
     remoteState.payments,
@@ -93,16 +111,18 @@ function mergeStates(localState = {}, remoteState = {}) {
     deletedPaymentIds
   );
 
-  const merged = {
+  const deletedList = Array.from(deletedPaymentIds);
+  writeLocalTombstoneIds(deletedList);
+
+  return {
     ...remoteState,
     ...localState,
     students: mergeByKey(localState.students, remoteState.students, ["id", "studentId", "roll"]),
     teachers: mergeByKey(localState.teachers, remoteState.teachers, ["id", "teacherId"]),
     payments: mergedPayments,
-    deletedPaymentIds: Array.from(deletedPaymentIds),
+    deletedPaymentIds: deletedList,
     auditLogs: mergeByKey(localState.auditLogs, remoteState.auditLogs, ["id", "timestamp"])
   };
-  return merged;
 }
 
 async function safeWriteDoc(docId, payload) {
@@ -203,6 +223,12 @@ async function pushStateToFirestore(reason = "change", force = false) {
   if (isSyncing || isHydrating) return;
   if (typeof window.pjvSyncDoc !== "function") {
     console.warn("[PJV Sync] pjvSyncDoc ready নয়:", reason);
+    if (!pendingSyncRetryTimer) {
+      pendingSyncRetryTimer = setTimeout(() => {
+        pendingSyncRetryTimer = null;
+        pushStateToFirestore(reason, force);
+      }, 2000);
+    }
     return;
   }
 
@@ -217,10 +243,29 @@ async function pushStateToFirestore(reason = "change", force = false) {
   }
   if (!stateObj || typeof stateObj !== "object") return;
 
+  const tombIds = writeLocalTombstoneIds([
+    ...readLocalTombstoneIds(),
+    ...(Array.isArray(stateObj.deletedPaymentIds) ? stateObj.deletedPaymentIds : [])
+  ]);
+  const tombSet = new Set(tombIds);
+  stateObj.deletedPaymentIds = tombIds;
+  if (Array.isArray(stateObj.payments)) {
+    stateObj.payments = stateObj.payments.filter((p) => !(p && p.id !== undefined && tombSet.has(String(p.id))));
+  }
+
   const nowTs = String(Date.now());
   const prevTs = originalGetItem(TS_KEY);
-  const ts = (reason === "change" || reason.startsWith("setItem:") || reason.startsWith("storage:") || force || !prevTs) ? nowTs : prevTs;
-  try { originalSetItem(TS_KEY, ts); } catch (_) {}
+  const ts =
+    reason === "change" ||
+    reason.startsWith("setItem:") ||
+    reason.startsWith("storage:") ||
+    force ||
+    !prevTs
+      ? nowTs
+      : prevTs;
+  try {
+    originalSetItem(TS_KEY, ts);
+  } catch (_) {}
   const role = originalGetItem(ROLE_KEY) || "unknown";
   const { teachers, students, ...corestate } = stateObj;
 
@@ -308,14 +353,18 @@ window.addEventListener("load", async () => {
 });
 
 window.addEventListener("pjv:state-hydrated", function (e) {
+  if (window.__pjvBlockReload) return;
   const detail = (e && e.detail) || {};
   const source = detail.source || "";
   const ts = String(detail.savedTs || "");
   if (source === "realtime_listener" && ts && !window.__pjvReloadedForTs) {
-    if (sessionStorage.getItem("pjv_last_rendered_ts") !== ts) {
+    const prevTs = sessionStorage.getItem("pjv_last_rendered_ts");
+    if (prevTs && prevTs !== ts) {
       sessionStorage.setItem("pjv_last_rendered_ts", ts);
       window.__pjvReloadedForTs = true;
       location.reload();
+    } else if (!prevTs) {
+      sessionStorage.setItem("pjv_last_rendered_ts", ts);
     }
   }
 });
