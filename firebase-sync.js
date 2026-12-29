@@ -4,11 +4,16 @@ const MATCHED_KEYS = [
   "pragya_active_role"
 ];
 
-const MAX_DOC_BYTES = 850000; // Firestore 1,048,576 bytes সীমার নিচে নিরাপদ রাখার জন্য
-const SYNC_COOLDOWN_MS = 5000; // দ্রুত পেমেন্ট/আপডেট সিংক হওয়ার জন্য ৫ সেকেন্ড
-
+const MAX_DOC_BYTES = 850000;
+const SYNC_COOLDOWN_MS = 5000;
+const STATE_KEY = "pragya_jatiya_vidyalaya_state_v2";
+const TS_KEY = "pragya_state_saved_ts_v2";
+const ROLE_KEY = "pragya_active_role";
+const originalGetItem = localStorage.getItem.bind(localStorage);
+const originalSetItem = localStorage.setItem.bind(localStorage);
 let syncTimer = null;
 let isSyncing = false;
+let isHydrating = false;
 let lastSyncHash = "";
 let lastSyncAt = 0;
 let initialLoadDone = false;
@@ -25,8 +30,7 @@ function simpleHash(str) {
 function chunkArrayByBytes(items, maxBytes) {
   const chunks = [];
   let current = [];
-  let currentBytes = 2; // "[]"
-
+  let currentBytes = 2;
   for (const item of items) {
     const itemBytes = JSON.stringify(item).length + 1;
     if (current.length > 0 && currentBytes + itemBytes > maxBytes) {
@@ -38,24 +42,73 @@ function chunkArrayByBytes(items, maxBytes) {
       currentBytes += itemBytes;
     }
   }
-
   if (current.length > 0) chunks.push(current);
   return chunks;
+}
+
+function mergeByKey(localArr = [], remoteArr = [], keys = ["id", "receiptNo"]) {
+  const map = new Map();
+  const getKey = (item) => {
+    if (!item || typeof item !== "object") return null;
+    for (const k of keys) {
+      if (item[k] !== undefined && item[k] !== null && String(item[k]).trim() !== "") {
+        return `${k}:${String(item[k])}`;
+      }
+    }
+    return `hash:${simpleHash(JSON.stringify(item))}`;
+  };
+
+  for (const item of Array.isArray(remoteArr) ? remoteArr : []) {
+    const key = getKey(item);
+    if (key) map.set(key, item);
+  }
+  for (const item of Array.isArray(localArr) ? localArr : []) {
+    const key = getKey(item);
+    if (!key) continue;
+    const prev = map.get(key);
+    const prevTs = Number(prev?.updatedAt || prev?.savedTs || 0);
+    const nextTs = Number(item?.updatedAt || item?.savedTs || 0);
+    if (!prev || nextTs >= prevTs) {
+      map.set(key, { ...prev, ...item });
+    }
+  }
+  return Array.from(map.values());
+}
+
+function mergeStates(localState = {}, remoteState = {}) {
+  const merged = {
+    ...remoteState,
+    ...localState,
+    students: mergeByKey(localState.students, remoteState.students, ["id", "studentId", "roll"]),
+    teachers: mergeByKey(localState.teachers, remoteState.teachers, ["id", "teacherId"]),
+    payments: mergeByKey(localState.payments, remoteState.payments, ["id", "receiptNo"]),
+    auditLogs: mergeByKey(localState.auditLogs, remoteState.auditLogs, ["id", "timestamp"])
+  };
+  return merged;
+}
+
+async function safeWriteDoc(docId, payload) {
+  if (typeof window.pjvSyncDoc !== "function") return false;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    console.warn("[PJV Sync] Invalid payload skipped:", docId);
+    return false;
+  }
+  await window.pjvSyncDoc(docId, payload);
+  return true;
 }
 
 async function writeChunkedArray(prefix, arr, ts, role, stamp) {
   if (!Array.isArray(arr)) return;
   const chunks = chunkArrayByBytes(arr, MAX_DOC_BYTES);
-  await window.pjvSyncDoc(`${prefix}_meta`, {
+  await safeWriteDoc(`${prefix}_meta`, {
     count: arr.length,
     chunkCount: chunks.length,
     savedTs: ts,
     activeRole: role,
     updatedAt: stamp
   });
-
   for (let i = 0; i < chunks.length; i++) {
-    await window.pjvSyncDoc(`${prefix}_part_${i}`, {
+    await safeWriteDoc(`${prefix}_part_${i}`, {
       partIndex: i,
       totalParts: chunks.length,
       items: chunks[i],
@@ -65,27 +118,91 @@ async function writeChunkedArray(prefix, arr, ts, role, stamp) {
   }
 }
 
+async function readChunkedArray(prefix) {
+  if (typeof window.pjvReadDoc !== "function") return null;
+  const meta = await window.pjvReadDoc(`${prefix}_meta`);
+  if (!meta || !Number.isFinite(meta.chunkCount) || meta.chunkCount <= 0) return null;
+  const all = [];
+  for (let i = 0; i < meta.chunkCount; i++) {
+    const part = await window.pjvReadDoc(`${prefix}_part_${i}`);
+    if (part && Array.isArray(part.items)) {
+      all.push(...part.items);
+    }
+  }
+  return all;
+}
+
+async function pullAndHydrateFromFirestore(source = "hydrate") {
+  if (isHydrating || typeof window.pjvReadDoc !== "function") return false;
+  isHydrating = true;
+  try {
+    const rootDoc = await window.pjvReadDoc("state_v2");
+    if (!rootDoc || typeof rootDoc !== "object") return false;
+
+    const remoteStudents = await readChunkedArray("state_students");
+    const remoteTeachers = await readChunkedArray("state_teachers");
+
+    const remoteState = {
+      ...(rootDoc.state && typeof rootDoc.state === "object" ? rootDoc.state : {}),
+      ...(Array.isArray(remoteStudents) ? { students: remoteStudents } : {}),
+      ...(Array.isArray(remoteTeachers) ? { teachers: remoteTeachers } : {})
+    };
+
+    let localState = {};
+    try {
+      localState = JSON.parse(originalGetItem(STATE_KEY) || "{}") || {};
+    } catch {
+      localState = {};
+    }
+
+    const mergedState = mergeStates(localState, remoteState);
+    const mergedRaw = JSON.stringify(mergedState);
+    const remoteTs = String(rootDoc.savedTs || rootDoc.updatedAt || Date.now());
+
+    originalSetItem(STATE_KEY, mergedRaw);
+    originalSetItem(TS_KEY, remoteTs);
+    if (rootDoc.activeRole) {
+      originalSetItem(ROLE_KEY, String(rootDoc.activeRole));
+    }
+
+    window.dispatchEvent(
+      new CustomEvent("pjv:state-hydrated", {
+        detail: { source, savedTs: remoteTs, state: mergedState }
+      })
+    );
+    console.log("[PJV Sync] Hydrated from Firestore:", source, remoteTs);
+    return true;
+  } catch (err) {
+    window.__lastSyncError = err;
+    console.error("[PJV Sync] Hydrate failed:", err);
+    return false;
+  } finally {
+    isHydrating = false;
+  }
+}
+
 async function pushStateToFirestore(reason = "change", force = false) {
-  if (isSyncing) return;
+  if (isSyncing || isHydrating) return;
   if (typeof window.pjvSyncDoc !== "function") {
     console.warn("[PJV Sync] pjvSyncDoc ready নয়:", reason);
     return;
   }
 
-  const rawState = localStorage.getItem("pragya_jatiya_vidyalaya_state_v2");
-  const ts = localStorage.getItem("pragya_state_saved_ts_v2") || String(Date.now());
-  const role = localStorage.getItem("pragya_active_role") || "unknown";
+  const rawState = originalGetItem(STATE_KEY);
+  if (!rawState) return;
 
   let stateObj = {};
-  if (rawState) {
-    try {
-      stateObj = JSON.parse(rawState) || {};
-    } catch {
-      stateObj = {};
-    }
+  try {
+    stateObj = JSON.parse(rawState) || {};
+  } catch {
+    return;
   }
+  if (!stateObj || typeof stateObj !== "object") return;
 
+  const ts = originalGetItem(TS_KEY) || String(Date.now());
+  const role = originalGetItem(ROLE_KEY) || "unknown";
   const { teachers, students, ...corestate } = stateObj;
+
   const payloadSignature = JSON.stringify({
     ts,
     corestate,
@@ -95,14 +212,13 @@ async function pushStateToFirestore(reason = "change", force = false) {
 
   const nextHash = simpleHash(payloadSignature);
   const now = Date.now();
-
   if (!force && nextHash === lastSyncHash && now - lastSyncAt < SYNC_COOLDOWN_MS) {
     return;
   }
 
   isSyncing = true;
   try {
-    await window.pjvSyncDoc("state_v2", {
+    const ok = await safeWriteDoc("state_v2", {
       state: corestate,
       savedTs: ts,
       activeRole: role,
@@ -110,9 +226,10 @@ async function pushStateToFirestore(reason = "change", force = false) {
       contentHash: nextHash,
       updatedAt: now
     });
+    if (!ok) return;
 
-    await writeChunkedArray("state_teachers", teachers, ts, role, now);
-    await writeChunkedArray("state_students", students, ts, role, now);
+    await writeChunkedArray("state_teachers", Array.isArray(teachers) ? teachers : [], ts, role, now);
+    await writeChunkedArray("state_students", Array.isArray(students) ? students : [], ts, role, now);
 
     lastSyncHash = nextHash;
     lastSyncAt = Date.now();
@@ -127,32 +244,43 @@ async function pushStateToFirestore(reason = "change", force = false) {
 }
 
 window.pushStateToFirestore = pushStateToFirestore;
+window.pullAndHydrateFromFirestore = pullAndHydrateFromFirestore;
 
 function scheduleSync(reason) {
-  if (isSyncing) return;
+  if (isSyncing || isHydrating) return;
   clearTimeout(syncTimer);
   syncTimer = setTimeout(() => {
     pushStateToFirestore(reason, false);
   }, 1500);
 }
 
-const originalSetItem = localStorage.setItem.bind(localStorage);
+
 localStorage.setItem = function (key, value) {
-  const prev = localStorage.getItem(key);
+  const prev = originalGetItem(key);
   originalSetItem(key, value);
-  if (MATCHED_KEYS.includes(key) && prev !== value) {
+  if (!isHydrating && MATCHED_KEYS.includes(key) && prev !== value) {
     scheduleSync("setItem:" + key);
   }
 };
 
 window.addEventListener("storage", (e) => {
-  if (e.key && MATCHED_KEYS.includes(e.key) && e.oldValue !== e.newValue) {
+  if (!isHydrating && e.key && MATCHED_KEYS.includes(e.key) && e.oldValue !== e.newValue) {
     scheduleSync("storage:" + e.key);
   }
 });
 
-window.addEventListener("load", () => {
+window.addEventListener("load", async () => {
   if (initialLoadDone) return;
   initialLoadDone = true;
-  setTimeout(() => pushStateToFirestore("initial_load", false), 3000);
+
+  const hydrated = await pullAndHydrateFromFirestore("initial_load");
+  if (!hydrated) {
+    setTimeout(() => pushStateToFirestore("initial_load", false), 3000);
+  }
+
+  if (typeof window.pjvListenDoc === "function") {
+    window.pjvListenDoc("state_v2", () => {
+      pullAndHydrateFromFirestore("realtime_listener");
+    });
+  }
 });
