@@ -46,7 +46,7 @@ function chunkArrayByBytes(items, maxBytes) {
   return chunks;
 }
 
-function mergeByKey(localArr = [], remoteArr = [], keys = ["id", "receiptNo"]) {
+function mergeByKey(localArr = [], remoteArr = [], keys = ["id"], excludedIds = null) {
   const map = new Map();
   const getKey = (item) => {
     if (!item || typeof item !== "object") return null;
@@ -59,10 +59,12 @@ function mergeByKey(localArr = [], remoteArr = [], keys = ["id", "receiptNo"]) {
   };
 
   for (const item of Array.isArray(remoteArr) ? remoteArr : []) {
+    if (excludedIds && item && item.id && excludedIds.has(String(item.id))) continue;
     const key = getKey(item);
     if (key) map.set(key, item);
   }
   for (const item of Array.isArray(localArr) ? localArr : []) {
+    if (excludedIds && item && item.id && excludedIds.has(String(item.id))) continue;
     const key = getKey(item);
     if (!key) continue;
     const prev = map.get(key);
@@ -76,12 +78,28 @@ function mergeByKey(localArr = [], remoteArr = [], keys = ["id", "receiptNo"]) {
 }
 
 function mergeStates(localState = {}, remoteState = {}) {
+  const deletedPaymentIds = new Set([
+    ...(Array.isArray(localState.deletedPaymentIds) ? localState.deletedPaymentIds : []),
+    ...(Array.isArray(remoteState.deletedPaymentIds) ? remoteState.deletedPaymentIds : [])
+  ].map((id) => String(id)));
+
+  // localState থেকে পেমেন্ট কমে গেলে/ক্লিন হলে তা প্রিজার্ভ করার জন্য:
+  // যদি remoteState-এ এমন payment id থাকে যা localState-এ নেই এবং localState-এ payments অ্যারে স্পষ্টভাবে আছে,
+  // তবে যেগুলো deletedPaymentIds-এ আছে সেগুলো অবশ্যই বাদ যাবে।
+  const mergedPayments = mergeByKey(
+    localState.payments,
+    remoteState.payments,
+    ["id"],
+    deletedPaymentIds
+  );
+
   const merged = {
     ...remoteState,
     ...localState,
     students: mergeByKey(localState.students, remoteState.students, ["id", "studentId", "roll"]),
     teachers: mergeByKey(localState.teachers, remoteState.teachers, ["id", "teacherId"]),
-    payments: mergeByKey(localState.payments, remoteState.payments, ["id", "receiptNo"]),
+    payments: mergedPayments,
+    deletedPaymentIds: Array.from(deletedPaymentIds),
     auditLogs: mergeByKey(localState.auditLogs, remoteState.auditLogs, ["id", "timestamp"])
   };
   return merged;
@@ -248,6 +266,8 @@ async function pushStateToFirestore(reason = "change", force = false) {
 
 window.pushStateToFirestore = pushStateToFirestore;
 window.pullAndHydrateFromFirestore = pullAndHydrateFromFirestore;
+window.mergeByKey = mergeByKey;
+window.mergeStates = mergeStates;
 
 function scheduleSync(reason) {
   if (isSyncing || isHydrating) return;
