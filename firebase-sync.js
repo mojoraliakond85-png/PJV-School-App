@@ -1,11 +1,11 @@
-const WATCHED_KEYS = [
+const MATCHED_KEYS = [
   "pragya_jatiya_vidyalaya_state_v2",
   "pragya_state_saved_ts_v2",
   "pragya_active_role"
 ];
 
-const MAX_DOC_BYTES = 850000; // Firestore 1,048,576 bytes সীমার নিচে নিরাপদ বাফার
-const SYNC_COOLDOWN_MS = 30000; // ডেটা না বদলালে ৩০ সেকেন্ডে পুনরায় পুশ নয়
+const MAX_DOC_BYTES = 850000; // Firestore 1,048,576 bytes সীমার নিচে নিরাপদ রাখার জন্য
+const SYNC_COOLDOWN_MS = 5000; // দ্রুত পেমেন্ট/আপডেট সিংক হওয়ার জন্য ৫ সেকেন্ড
 
 let syncTimer = null;
 let isSyncing = false;
@@ -38,6 +38,7 @@ function chunkArrayByBytes(items, maxBytes) {
       currentBytes += itemBytes;
     }
   }
+
   if (current.length > 0) chunks.push(current);
   return chunks;
 }
@@ -84,12 +85,14 @@ async function pushStateToFirestore(reason = "change", force = false) {
     }
   }
 
-  const { teachers, students, ...coreState } = stateObj;
+  const { teachers, students, ...corestate } = stateObj;
   const payloadSignature = JSON.stringify({
-    coreState,
+    ts,
+    corestate,
     teachers: Array.isArray(teachers) ? teachers : [],
     students: Array.isArray(students) ? students : []
   });
+
   const nextHash = simpleHash(payloadSignature);
   const now = Date.now();
 
@@ -100,7 +103,7 @@ async function pushStateToFirestore(reason = "change", force = false) {
   isSyncing = true;
   try {
     await window.pjvSyncDoc("state_v2", {
-      state: coreState,
+      state: corestate,
       savedTs: ts,
       activeRole: role,
       reason,
@@ -113,8 +116,10 @@ async function pushStateToFirestore(reason = "change", force = false) {
 
     lastSyncHash = nextHash;
     lastSyncAt = Date.now();
+    window.__lastSyncError = null;
     console.log("[PJV Sync] Split sync সম্পন্ন:", reason, ts);
   } catch (err) {
+    window.__lastSyncError = err;
     console.error("[PJV Sync] Split sync ব্যর্থ:", err);
   } finally {
     isSyncing = false;
@@ -135,13 +140,13 @@ const originalSetItem = localStorage.setItem.bind(localStorage);
 localStorage.setItem = function (key, value) {
   const prev = localStorage.getItem(key);
   originalSetItem(key, value);
-  if (WATCHED_KEYS.includes(key) && prev !== value) {
+  if (MATCHED_KEYS.includes(key) && prev !== value) {
     scheduleSync("setItem:" + key);
   }
 };
 
 window.addEventListener("storage", (e) => {
-  if (e.key && WATCHED_KEYS.includes(e.key) && e.oldValue !== e.newValue) {
+  if (e.key && MATCHED_KEYS.includes(e.key) && e.oldValue !== e.newValue) {
     scheduleSync("storage:" + e.key);
   }
 });
@@ -149,5 +154,5 @@ window.addEventListener("storage", (e) => {
 window.addEventListener("load", () => {
   if (initialLoadDone) return;
   initialLoadDone = true;
-  setTimeout(() => pushStateToFirestore("initial_load", false), 2000);
+  setTimeout(() => pushStateToFirestore("initial_load", false), 3000);
 });
