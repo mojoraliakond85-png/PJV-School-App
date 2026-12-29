@@ -199,7 +199,10 @@ async function pushStateToFirestore(reason = "change", force = false) {
   }
   if (!stateObj || typeof stateObj !== "object") return;
 
-  const ts = originalGetItem(TS_KEY) || String(Date.now());
+  const nowTs = String(Date.now());
+  const prevTs = originalGetItem(TS_KEY);
+  const ts = (reason === "change" || force || !prevTs) ? nowTs : prevTs;
+  try { originalSetItem(TS_KEY, ts); } catch (_) {}
   const role = originalGetItem(ROLE_KEY) || "unknown";
   const { teachers, students, ...corestate } = stateObj;
 
@@ -254,7 +257,6 @@ function scheduleSync(reason) {
   }, 1500);
 }
 
-
 localStorage.setItem = function (key, value) {
   const prev = originalGetItem(key);
   originalSetItem(key, value);
@@ -282,5 +284,18 @@ window.addEventListener("load", async () => {
     window.pjvListenDoc("state_v2", () => {
       pullAndHydrateFromFirestore("realtime_listener");
     });
+  }
+});
+
+window.addEventListener("pjv:state-hydrated", function (e) {
+  const detail = (e && e.detail) || {};
+  if (typeof window.renderApp === "function") {
+    try { window.renderApp(detail.state); } catch (_) {}
+  }
+  if (typeof window.renderAll === "function") {
+    try { window.renderAll(detail.state); } catch (_) {}
+  }
+  if (typeof window.renderDashboard === "function") {
+    try { window.renderDashboard(detail.state); } catch (_) {}
   }
 });
