@@ -289,13 +289,13 @@ window.addEventListener("load", async () => {
 
 window.addEventListener("pjv:state-hydrated", function (e) {
   const detail = (e && e.detail) || {};
-  if (typeof window.renderApp === "function") {
-    try { window.renderApp(detail.state); } catch (_) {}
-  }
-  if (typeof window.renderAll === "function") {
-    try { window.renderAll(detail.state); } catch (_) {}
-  }
-  if (typeof window.renderDashboard === "function") {
-    try { window.renderDashboard(detail.state); } catch (_) {}
+  const source = detail.source || "";
+  const ts = String(detail.savedTs || "");
+  if (source === "realtime_listener" && ts && !window.__pjvReloadedForTs) {
+    if (sessionStorage.getItem("pjv_last_rendered_ts") !== ts) {
+      sessionStorage.setItem("pjv_last_rendered_ts", ts);
+      window.__pjvReloadedForTs = true;
+      location.reload();
+    }
   }
 });
