@@ -201,7 +201,7 @@ async function pushStateToFirestore(reason = "change", force = false) {
 
   const nowTs = String(Date.now());
   const prevTs = originalGetItem(TS_KEY);
-  const ts = (reason === "change" || force || !prevTs) ? nowTs : prevTs;
+  const ts = (reason === "change" || reason.startsWith("setItem:") || reason.startsWith("storage:") || force || !prevTs) ? nowTs : prevTs;
   try { originalSetItem(TS_KEY, ts); } catch (_) {}
   const role = originalGetItem(ROLE_KEY) || "unknown";
   const { teachers, students, ...corestate } = stateObj;
