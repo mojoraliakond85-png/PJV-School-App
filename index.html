@@ -416,6 +416,20 @@ Minimum version required to store current data is: `+G+`.
 }
 </script>
 <script type="module" src="./firebase-init.js"></script>
+<script>
+  window.addEventListener("pjv:state-hydrated", (e) => {
+    try {
+      const nextState = e?.detail?.state;
+      if (!nextState || !Array.isArray(nextState.payments)) return;
+      if (sessionStorage.getItem("pjv_hydrated_reload_done") === "1") return;
+      const has0102 = nextState.payments.some(p => p && p.receiptNo === "REC-2026-27-0102");
+      if (has0102) {
+        sessionStorage.setItem("pjv_hydrated_reload_done", "1");
+        location.reload();
+      }
+    } catch (_) {}
+  });
+</script>
 <script src="./firebase-sync.js"></script>
 </body>
 </html>
