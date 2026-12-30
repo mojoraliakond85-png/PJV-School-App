@@ -417,18 +417,33 @@ Minimum version required to store current data is: `+G+`.
 </script>
 <script type="module" src="./firebase-init.js"></script>
 <script>
-  window.addEventListener("pjv:state-hydrated", (e) => {
-    try {
-      const nextState = e?.detail?.state;
-      if (!nextState || !Array.isArray(nextState.payments)) return;
-      if (sessionStorage.getItem("pjv_hydrated_reload_done") === "1") return;
-      const has0102 = nextState.payments.some(p => p && p.receiptNo === "REC-2026-27-0102");
-      if (has0102) {
-        sessionStorage.setItem("pjv_hydrated_reload_done", "1");
-        location.reload();
-      }
-    } catch (_) {}
+function normalizePaymentsState(state) {
+  if (!state || !Array.isArray(state.payments)) return state;
+  state.payments = state.payments.map((p) => {
+    if (!p || typeof p !== "object") return p;
+    const val = Number(p.amount ?? p.amountPaid ?? 0);
+    return {
+      ...p,
+      amount: Number.isFinite(val) ? val : 0,
+      amountPaid: Number.isFinite(val) ? val : 0,
+    };
   });
+  return state;
+}
+
+window.addEventListener("pjv:state-hydrated", (e) => {
+  try {
+    const nextState = e?.detail?.state;
+    if (!nextState || !Array.isArray(nextState.payments)) return;
+    normalizePaymentsState(nextState);
+    if (sessionStorage.getItem("pjv_hydrated_reload_done") === "1") return;
+    const has0102 = nextState.payments.some(p => p && p.receiptNo === "REC-2026-27-0102");
+    if (has0102) {
+      sessionStorage.setItem("pjv_hydrated_reload_done", "1");
+      location.reload();
+    }
+  } catch (err) {}
+});
 </script>
 <script src="./firebase-sync.js"></script>
 </body>
