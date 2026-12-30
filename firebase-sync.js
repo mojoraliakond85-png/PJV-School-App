@@ -10,6 +10,9 @@ const STATE_KEY = "pragya_jatiya_vidyalaya_state_v2";
 const TS_KEY = "pragya_state_saved_ts_v2";
 const ROLE_KEY = "pragya_active_role";
 const TOMB_KEY = "pragya_deleted_payment_ids_v2";
+const RENDER_SIG_KEY = "pjv_last_rendered_sig_v2";
+const RELOAD_GUARD_KEY = "pjv_hydrated_reload_once_v2";
+
 const originalGetItem = localStorage.getItem.bind(localStorage);
 const originalSetItem = localStorage.setItem.bind(localStorage);
 let syncTimer = null;
@@ -27,6 +30,18 @@ function simpleHash(str) {
     hash = Math.imul(hash, 16777619);
   }
   return (hash >>> 0).toString(36);
+}
+
+function buildDataSignature(savedTs, stateObj) {
+  const pays = Array.isArray(stateObj?.payments) ? stateObj.payments : [];
+  const paySig = pays
+    .map((p) => `${p?.id || ""}:${p?.amountPaid ?? ""}:${p?.updatedAt ?? ""}`)
+    .sort()
+    .join("|");
+  const tombSig = Array.isArray(stateObj?.deletedPaymentIds)
+    ? stateObj.deletedPaymentIds.map(String).sort().join(",")
+    : "";
+  return `${String(savedTs || "")}#${simpleHash(paySig)}#${simpleHash(tombSig)}`;
 }
 
 function readLocalTombstoneIds() {
@@ -196,6 +211,7 @@ async function pullAndHydrateFromFirestore(source = "hydrate") {
     const mergedState = mergeStates(localState, remoteState);
     const mergedRaw = JSON.stringify(mergedState);
     const remoteTs = String(rootDoc.savedTs || rootDoc.updatedAt || Date.now());
+    const signature = buildDataSignature(remoteTs, mergedState);
 
     originalSetItem(STATE_KEY, mergedRaw);
     originalSetItem(TS_KEY, remoteTs);
@@ -205,7 +221,7 @@ async function pullAndHydrateFromFirestore(source = "hydrate") {
 
     window.dispatchEvent(
       new CustomEvent("pjv:state-hydrated", {
-        detail: { source, savedTs: remoteTs, state: mergedState }
+        detail: { source, savedTs: remoteTs, signature, state: mergedState }
       })
     );
     console.log("[PJV Sync] Hydrated from Firestore:", source, remoteTs);
@@ -356,15 +372,25 @@ window.addEventListener("pjv:state-hydrated", function (e) {
   if (window.__pjvBlockReload) return;
   const detail = (e && e.detail) || {};
   const source = detail.source || "";
-  const ts = String(detail.savedTs || "");
-  if (source === "realtime_listener" && ts && !window.__pjvReloadedForTs) {
-    const prevTs = sessionStorage.getItem("pjv_last_rendered_ts");
-    if (prevTs && prevTs !== ts) {
-      sessionStorage.setItem("pjv_last_rendered_ts", ts);
-      window.__pjvReloadedForTs = true;
+  const sig = String(detail.signature || "");
+  if (!sig) return;
+
+  const prevSig = sessionStorage.getItem(RENDER_SIG_KEY);
+  if (source === "initial_load") {
+    sessionStorage.setItem(RENDER_SIG_KEY, sig);
+    sessionStorage.removeItem(RELOAD_GUARD_KEY);
+    return;
+  }
+
+  if (source === "realtime_listener" && prevSig && prevSig !== sig) {
+    const guardedSig = sessionStorage.getItem(RELOAD_GUARD_KEY);
+    if (guardedSig !== sig && !window.__pjvReloadedForSig) {
+      sessionStorage.setItem(RELOAD_GUARD_KEY, sig);
+      sessionStorage.setItem(RENDER_SIG_KEY, sig);
+      window.__pjvReloadedForSig = sig;
       location.reload();
-    } else if (!prevTs) {
-      sessionStorage.setItem("pjv_last_rendered_ts", ts);
     }
+  } else if (!prevSig) {
+    sessionStorage.setItem(RENDER_SIG_KEY, sig);
   }
 });
