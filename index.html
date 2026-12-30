@@ -436,6 +436,9 @@ window.addEventListener("pjv:state-hydrated", (e) => {
     const nextState = e?.detail?.state;
     if (!nextState || !Array.isArray(nextState.payments)) return;
     normalizePaymentsState(nextState);
+    try {
+      localStorage.setItem("pragya_jatiya_vidyalaya_state_v2", JSON.stringify(nextState));
+    } catch (storageErr) {}
     if (sessionStorage.getItem("pjv_hydrated_reload_done") === "1") return;
     const has0102 = nextState.payments.some(p => p && p.receiptNo === "REC-2026-27-0102");
     if (has0102) {
