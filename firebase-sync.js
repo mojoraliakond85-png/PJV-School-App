@@ -32,16 +32,17 @@ function simpleHash(str) {
   return (hash >>> 0).toString(36);
 }
 
+// [CHANGE 1] সিগনেচারে receiptNo ও পেমেন্ট সংখ্যা যুক্ত করা হয়েছে
 function buildDataSignature(savedTs, stateObj) {
   const pays = Array.isArray(stateObj?.payments) ? stateObj.payments : [];
   const paySig = pays
-    .map((p) => `${p?.id || ""}:${p?.amountPaid ?? ""}:${p?.updatedAt ?? ""}`)
+    .map((p) => `${p?.id || ""}:${p?.receiptNo || ""}:${p?.amountPaid ?? ""}:${p?.updatedAt ?? ""}`)
     .sort()
     .join("|");
   const tombSig = Array.isArray(stateObj?.deletedPaymentIds)
     ? stateObj.deletedPaymentIds.map(String).sort().join(",")
     : "";
-  return `${String(savedTs || "")}#${simpleHash(paySig)}#${simpleHash(tombSig)}`;
+  return `${String(savedTs || "")}#${pays.length}#${simpleHash(paySig)}#${simpleHash(tombSig)}`;
 }
 
 function readLocalTombstoneIds() {
@@ -224,6 +225,14 @@ async function pullAndHydrateFromFirestore(source = "hydrate") {
         detail: { source, savedTs: remoteTs, signature, state: mergedState }
       })
     );
+
+    // [CHANGE 2] অ্যাপে কোনো live hydration hook থাকলে কল করা হবে
+    if (typeof window.pjvOnStateHydrated === "function") {
+      try {
+        window.pjvOnStateHydrated(mergedState, { source, savedTs: remoteTs, signature });
+      } catch (_) {}
+    }
+
     console.log("[PJV Sync] Hydrated from Firestore:", source, remoteTs);
     return true;
   } catch (err) {
@@ -368,6 +377,7 @@ window.addEventListener("load", async () => {
   }
 });
 
+// [CHANGE 3] আগের pjv:state-hydrated ব্লকটি মুছে এটি বসান
 window.addEventListener("pjv:state-hydrated", function (e) {
   if (window.__pjvBlockReload) return;
   const detail = (e && e.detail) || {};
@@ -376,21 +386,19 @@ window.addEventListener("pjv:state-hydrated", function (e) {
   if (!sig) return;
 
   const prevSig = sessionStorage.getItem(RENDER_SIG_KEY);
+  sessionStorage.setItem(RENDER_SIG_KEY, sig);
+
   if (source === "initial_load") {
-    sessionStorage.setItem(RENDER_SIG_KEY, sig);
     sessionStorage.removeItem(RELOAD_GUARD_KEY);
     return;
   }
 
   if (source === "realtime_listener" && prevSig && prevSig !== sig) {
     const guardedSig = sessionStorage.getItem(RELOAD_GUARD_KEY);
-    if (guardedSig !== sig && !window.__pjvReloadedForSig) {
+    if (guardedSig !== sig && window.__pjvReloadedForSig !== sig) {
       sessionStorage.setItem(RELOAD_GUARD_KEY, sig);
-      sessionStorage.setItem(RENDER_SIG_KEY, sig);
       window.__pjvReloadedForSig = sig;
       location.reload();
     }
-  } else if (!prevSig) {
-    sessionStorage.setItem(RENDER_SIG_KEY, sig);
   }
 });
